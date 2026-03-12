@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CPU Monitor — Linux Process Inspector</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Exo+2:wght@300;400;600;800&display=swap');
+
+  :root {
+    --bg:       #050810;
+    --panel:    #090d1a;
+    --border:   #1a2340;
+    --accent:   #00f5c4;
+    --accent2:  #0099ff;
+    --danger:   #ff3d6b;
+    --warn:     #ffb800;
+    --text:     #c8d8f0;
+    --dim:      #4a5a7a;
+    --glow:     0 0 12px rgba(0,245,196,0.35);
+    --glow2:    0 0 12px rgba(0,153,255,0.35);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Exo 2', sans-serif;
+    font-size: 13px;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* Grid background */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background-image:
+      linear-gradient(rgba(0,245,196,0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(0,245,196,0.03) 1px, transparent 1px);
+    background-size: 40px 40px;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .wrapper { position: relative; z-index: 1; padding: 20px; max-width: 1400px; margin: 0 auto; }
+
+  /* Header */
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 24px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-bottom: 1px solid var(--accent);
+    border-radius: 8px 8px 0 0;
+    margin-bottom: 2px;
+    box-shadow: var(--glow);
+  }
+  .logo {
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 20px;
+    color: var(--accent);
+    letter-spacing: 3px;
+    text-shadow: var(--glow);
+  }
+  .logo span { color: var(--accent2); }
+  .status-bar {
+    display: flex; gap: 24px; align-items: center;
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 11px;
+    color: var(--dim);
+  }
+  .status-dot {
+    display: inline-block;
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: var(--glow);
+    animation: pulse 1.5s infinite;
+    margin-right: 6px;
+  }
+  @keyframes pulse {
+    0%,100% { opacity: 1; }
+    50%      { opacity: 0.3; }
+  }
+  .status-bar .val { color: var(--accent); }
+
+  /* Main grid */
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr 320px;
+    gap: 2px;
+    margin-bottom: 2px;
+  }
+
+  /* Panels */
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    padding: 18px;
+    position: relative;
+    overflow: hidden;
+  }
+  .panel::before {
+    content: '';
+    position: absolute; top: 0; left: 0; right: 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    opacity: 0.5;
+  }
+  .panel-title {
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 10px;
+    letter-spacing: 3px;
+    color: var(--dim);
+    text-transform: uppercase;
+    margin-bottom: 16px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .panel-title::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--border);
+  }
+
+  /* CPU Total big number */
+  .cpu-total-display {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    margin-bottom: 20px;
+  }
+  .big-number {
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 56px;
+    font-weight: 700;
+    color: var(--accent);
+    text-shadow: var(--glow);
+    line-height: 1;
+    transition: color 0.3s;
+  }
+  .big-number.warn  { color: var(--warn); text-shadow: 0 0 12px rgba(255,184,0,0.4); }
+  .big-number.danger{ color: var(--danger); text-shadow: 0 0 12px rgba(255,61,107,0.4); }
+  .big-unit { font-family: 'Share Tech Mono', monospace; font-size: 20px; color: var(--dim); }
+
+  /* Circular gauge */
+  .gauge-wrap { position: relative; width: 100px; height: 100px; flex-shrink: 0; }
+  .gauge-wrap svg { transform: rotate(-90deg); }
+  .gauge-bg  { fill: none; stroke: var(--border); stroke-width: 8; }
+  .gauge-arc {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 8;
+    stroke-linecap: round;
+    stroke-dasharray: 283;
+    stroke-dashoffset: 283;
+    filter: drop-shadow(0 0 6px var(--accent));
+    transition: stroke-dashoffset 0.6s ease, stroke 0.3s;
+  }
+  .gauge-label {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-family: 'Share Tech Mono', monospace;
+  }
+  .gauge-label .gl-val  { font-size: 18px; color: var(--accent); }
+  .gauge-label .gl-unit { font-size: 9px; color: var(--dim); letter-spacing: 1px; }
+
+  /* Load averages */
+  .load-row {
+    display: flex; gap: 12px; margin-top: 12px;
+  }
+  .load-item {
+    flex: 1;
+    background: rgba(0,245,196,0.04);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 8px;
+    text-align: center;
+  }
+  .load-item .li-val { font-family: 'Share Tech Mono', monospace; font-size: 18px; color: var(--accent2); }
+  .load-item .li-label { font-size: 9px; color: var(--dim); letter-spacing: 1px; margin-top: 2px; }
+
+  /* Per-core bars */
+  .cores-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+    gap: 10px;
+  }
+  .core-card {
+    background: rgba(0,153,255,0.04);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px 8px;
+    text-align: center;
+    transition: border-color 0.3s, background 0.3s;
+  }
+  .core-card.hot  { border-color: rgba(255,184,0,0.4); background: rgba(255,184,0,0.05); }
+  .core-card.fire { border-color: rgba(255,61,107,0.4); background: rgba(255,61,107,0.05); }
+  .core-label {
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 9px;
+    color: var(--dim);
+    letter-spacing: 2px;
+    margin-bottom: 8px;
+  }
+  .core-bar-wrap {
+    width: 100%;
+    height: 70px;
+    background: var(--border);
+    border-radius: 3px;
+    position: relative;
+    overflow: hidden;
+    margin-bottom: 6px;
+    display: flex;
+    align-items: flex-end;
+  }
+  .core-bar {
+    width: 100%;
+    background: linear-gradient(180deg, var(--accent2), var(--accent));
+    border-radius: 3px 3px 0 0;
+    transition: height 0.5s cubic-bezier(.34,1.2,.64,1);
+    box-shadow: 0 0 8px rgba(0,245,196,0.3);
+    height: 0%;
+  }
+  .core-bar.hot  { background: linear-gradient(180deg, var(--warn), #ff7b00); }
+  .core-bar.fire { background: linear-gradient(180deg, var(--danger), #ff6600); }
+  .core-val {
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 14px;
+    color: var(--text);
+  }
+
+  /* Memory panel */
+  .mem-ring-wrap {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 12px;
+  }
+  .mem-stats { flex: 1; }
+  .mem-row {
+    display: flex;
+    justify-content: space-between;
+    padding: 4px 0;
+    border-bottom: 1px solid rgba(255,255,255,0.04);
+    font-size: 12px;
+  }
+  .mem-row .label { color: var(--dim); }
+  .mem-row .value { font-family: 'Share Tech Mono', monospace; color: var(--accent2); }
+  .mem-bar-track {
+    height: 6px;
+    background: var(--border);
+    border-radius: 3px;
+    overflow: hidden;
+    margin-top: 10px;
+  }
+  .mem-bar-fill {
+    height: 100%;
+    background: linear-gradient(90deg, var(--accent2), var(--accent));
+    border-radius: 3px;
+    box-shadow: 0 0 8px rgba(0,153,255,0.4);
+    transition: width 0.6s ease;
+  }
+
+  /* Process table */
+  .proc-table-wrap {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    padding: 18px;
+  }
+  .proc-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 14px;
+    gap: 10px;
+  }
+  .search-box {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 6px 12px;
+    color: var(--text);
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 12px;
+    width: 220px;
+    outline: none;
+    transition: border-color 0.2s;
+  }
+  .search-box:focus { border-color: var(--accent); }
+  .search-box::placeholder { color: var(--dim); }
+  .proc-count {
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 11px;
+    color: var(--dim);
+  }
+  .proc-count span { color: var(--accent); }
+  .stress-btn {
+    background: transparent;
+    border: 1px solid var(--danger);
+    color: var(--danger);
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 10px;
+    letter-spacing: 2px;
+    padding: 6px 14px;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+  .stress-btn:hover {
+    background: var(--danger);
+    color: var(--bg);
+    box-shadow: 0 0 12px rgba(255,61,107,0.4);
+  }
+  .stress-btn.active {
+    background: var(--danger);
+    color: var(--bg);
+    animation: flash 0.8s infinite;
+  }
+  @keyframes flash { 0%,100%{opacity:1} 50%{opacity:0.6} }
+
+  table { width: 100%; border-collapse: collapse; }
+  thead tr {
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 9px;
+    letter-spacing: 2px;
+    color: var(--dim);
+    text-transform: uppercase;
+  }
+  thead th { padding: 0 8px 10px; text-align: left; }
+  thead th.right { text-align: right; }
+  tbody tr {
+    border-top: 1px solid rgba(255,255,255,0.03);
+    transition: background 0.15s;
+    cursor: default;
+  }
+  tbody tr:hover { background: rgba(0,245,196,0.03); }
+  tbody tr.highlight { background: rgba(255,61,107,0.07); }
+  tbody td { padding: 6px 8px; }
+  tbody td.right { text-align: right; }
+  .pid-tag {
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 11px;
+    color: var(--accent2);
+    background: rgba(0,153,255,0.1);
+    padding: 1px 6px;
+    border-radius: 3px;
+  }
+  .proc-name {
+    font-weight: 600;
+    color: var(--text);
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cpu-badge {
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 12px;
+    min-width: 48px;
+    text-align: right;
+    display: inline-block;
+  }
+  .cpu-badge.low  { color: var(--accent); }
+  .cpu-badge.med  { color: var(--warn); }
+  .cpu-badge.high { color: var(--danger); font-weight: 700; }
+  .status-badge {
+    font-size: 9px;
+    padding: 2px 6px;
+    border-radius: 3px;
+    letter-spacing: 1px;
+    font-family: 'Share Tech Mono', monospace;
+  }
+  .status-running  { background: rgba(0,245,196,0.15); color: var(--accent); }
+  .status-sleeping { background: rgba(74,90,122,0.2);  color: var(--dim); }
+  .status-zombie   { background: rgba(255,61,107,0.2); color: var(--danger); }
+  .mini-bar {
+    height: 4px;
+    background: var(--border);
+    border-radius: 2px;
+    width: 60px;
+    overflow: hidden;
+    display: inline-block;
+    vertical-align: middle;
+    margin-right: 4px;
+  }
+  .mini-bar-fill {
+    height: 100%;
+    border-radius: 2px;
+    background: var(--accent2);
+    transition: width 0.4s;
+  }
+
+  /* Stress terminal */
+  .terminal-panel {
+    background: #000;
+    border: 1px solid var(--border);
+    border-top: 2px solid var(--danger);
+    padding: 14px;
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 11px;
+    color: #aaa;
+    margin-top: 2px;
+    min-height: 80px;
+    max-height: 150px;
+    overflow-y: auto;
+  }
+  .terminal-panel .t-line { margin: 2px 0; }
+  .terminal-panel .t-accent { color: var(--accent); }
+  .terminal-panel .t-danger { color: var(--danger); }
+  .terminal-panel .t-warn   { color: var(--warn); }
+  .terminal-panel .t-dim    { color: #555; }
+  .cursor { animation: blink 1s step-end infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  /* Scrollbar */
+  ::-webkit-scrollbar { width: 4px; }
+  ::-webkit-scrollbar-track { background: var(--bg); }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+
+  .conn-warning {
+    background: rgba(255,184,0,0.1);
+    border: 1px solid var(--warn);
+    border-radius: 6px;
+    padding: 12px 16px;
+    margin-bottom: 12px;
+    font-size: 12px;
+    color: var(--warn);
+    display: none;
+  }
+  .conn-warning code {
+    background: rgba(0,0,0,0.4);
+    padding: 2px 6px;
+    border-radius: 3px;
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 11px;
+  }
+</style>
+</head>
+<body>
+<div class="wrapper">
+
+  <header>
+    <div class="logo">SYS<span>.</span>MONITOR <span style="font-size:12px;color:var(--dim);letter-spacing:1px;">// LINUX PROCESS INSPECTOR</span></div>
+    <div class="status-bar">
+      <div><span class="status-dot"></span><span id="conn-status" class="val">SIMULADO</span></div>
+      <div>NÚCLEOS: <span class="val" id="hdr-cores">—</span></div>
+      <div>PROC: <span class="val" id="hdr-procs">—</span></div>
+      <div>UPD: <span class="val" id="hdr-time">—</span></div>
+    </div>
+  </header>
+
+  <div class="conn-warning" id="conn-warning">
+    ⚠ Modo offline — datos simulados. Para datos reales ejecuta:
+    <code>python3 monitor_server.py</code> y recarga la página.
+  </div>
+
+  <div class="grid">
+    <!-- CPU Total -->
+    <div class="panel">
+      <div class="panel-title">CPU Global</div>
+      <div class="cpu-total-display">
+        <div>
+          <div style="display:flex;align-items:baseline;gap:4px">
+            <div class="big-number" id="cpu-total-num">0</div>
+            <div class="big-unit">%</div>
+          </div>
+          <div style="font-size:11px;color:var(--dim);margin-top:4px;font-family:'Share Tech Mono',monospace;">USO TOTAL CPU</div>
+        </div>
+        <div class="gauge-wrap">
+          <svg width="100" height="100" viewBox="0 0 100 100">
+            <circle class="gauge-bg"  cx="50" cy="50" r="45"/>
+            <circle class="gauge-arc" cx="50" cy="50" r="45" id="gauge-arc"/>
+          </svg>
+          <div class="gauge-label">
+            <span class="gl-val" id="gauge-val">0%</span>
+            <span class="gl-unit">CPU</span>
+          </div>
+        </div>
+      </div>
+      <div class="load-row">
+        <div class="load-item">
+          <div class="li-val" id="load1">—</div>
+          <div class="li-label">1 MIN</div>
+        </div>
+        <div class="load-item">
+          <div class="li-val" id="load5">—</div>
+          <div class="li-label">5 MIN</div>
+        </div>
+        <div class="load-item">
+          <div class="li-val" id="load15">—</div>
+          <div class="li-label">15 MIN</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Per-core -->
+    <div class="panel">
+      <div class="panel-title">Carga por Núcleo</div>
+      <div class="cores-grid" id="cores-grid"></div>
+    </div>
+
+    <!-- Memory -->
+    <div class="panel">
+      <div class="panel-title">Memoria RAM</div>
+      <div class="mem-ring-wrap">
+        <div class="gauge-wrap">
+          <svg width="100" height="100" viewBox="0 0 100 100">
+            <circle class="gauge-bg"  cx="50" cy="50" r="45" style="stroke:var(--border)"/>
+            <circle class="gauge-arc" cx="50" cy="50" r="45" id="mem-arc" style="stroke:var(--accent2);filter:drop-shadow(0 0 6px var(--accent2))"/>
+          </svg>
+          <div class="gauge-label">
+            <span class="gl-val" id="mem-pct" style="color:var(--accent2)">0%</span>
+            <span class="gl-unit">RAM</span>
+          </div>
+        </div>
+        <div class="mem-stats">
+          <div class="mem-row"><span class="label">Total</span><span class="value" id="mem-total">—</span></div>
+          <div class="mem-row"><span class="label">Usada</span><span class="value" id="mem-used">—</span></div>
+          <div class="mem-row"><span class="label">Libre</span><span class="value" id="mem-free">—</span></div>
+        </div>
+      </div>
+      <div class="mem-bar-track">
+        <div class="mem-bar-fill" id="mem-bar" style="width:0%"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Process Table -->
+  <div class="proc-table-wrap">
+    <div class="proc-toolbar">
+      <div style="display:flex;align-items:center;gap:12px">
+        <div class="panel-title" style="margin:0">Top Procesos</div>
+        <span class="proc-count">Mostrando <span id="proc-showing">0</span> / <span id="proc-total">0</span></span>
+      </div>
+      <div style="display:flex;gap:10px;align-items:center">
+        <input class="search-box" id="search-box" placeholder="Filtrar por nombre o PID..." oninput="filterProcs()">
+        <button class="stress-btn" id="stress-btn" onclick="toggleStress()">⚡ ESTRÉS CPU</button>
+      </div>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>PID</th>
+          <th>Proceso</th>
+          <th>Usuario</th>
+          <th>Estado</th>
+          <th>Hilos</th>
+          <th class="right">% CPU</th>
+          <th class="right">% MEM</th>
+        </tr>
+      </thead>
+      <tbody id="proc-tbody"></tbody>
+    </table>
+  </div>
+
+  <!-- Terminal -->
+  <div class="terminal-panel" id="terminal">
+    <div class="t-line"><span class="t-dim">// Iniciando SysMonitor...</span></div>
+    <div class="t-line t-accent">$ Conectando al servidor de métricas...</div>
+    <div class="t-line" id="term-cursor"><span class="cursor">▋</span></div>
+  </div>
+
+</div>
+
+<script>
+// ===================== CONFIG =====================
+const SERVER_URL = 'http://localhost:8765/metrics';
+const REFRESH_MS = 1500;
+
+// ===================== STATE =====================
+let allProcs = [];
+let stressActive = false;
+let stressInterval = null;
+let stressCpuTarget = 0;
+let connectedToServer = false;
+
+// ===================== TERMINAL =====================
+function termLog(msg, cls='') {
+  const t = document.getElementById('terminal');
+  const cursor = document.getElementById('term-cursor');
+  const line = document.createElement('div');
+  line.className = 't-line' + (cls ? ' ' + cls : '');
+  line.innerHTML = msg;
+  t.insertBefore(line, cursor);
+  t.scrollTop = t.scrollHeight;
+  // Keep max 50 lines
+  while (t.children.length > 52) t.removeChild(t.children[1]);
+}
+
+// ===================== GAUGES =====================
+function setGauge(arcId, pct) {
+  const arc = document.getElementById(arcId);
+  const circumference = 283;
+  const offset = circumference - (pct / 100) * circumference;
+  arc.style.strokeDashoffset = offset;
+}
+
+// ===================== CPU UPDATE =====================
+function updateCPU(cpu) {
+  const pct = cpu.total;
+  const numEl = document.getElementById('cpu-total-num');
+  numEl.textContent = Math.round(pct);
+  numEl.className = 'big-number' + (pct > 80 ? ' danger' : pct > 50 ? ' warn' : '');
+  setGauge('gauge-arc', pct);
+  document.getElementById('gauge-val').textContent = Math.round(pct) + '%';
+  document.getElementById('hdr-cores').textContent = cpu.num_cores;
+  if (cpu.load_avg) {
+    document.getElementById('load1').textContent  = cpu.load_avg[0].toFixed(2);
+    document.getElementById('load5').textContent  = cpu.load_avg[1].toFixed(2);
+    document.getElementById('load15').textContent = cpu.load_avg[2].toFixed(2);
+  }
+  // Per-core
+  const grid = document.getElementById('cores-grid');
+  const cores = cpu.per_core;
+  if (grid.children.length !== cores.length) {
+    grid.innerHTML = '';
+    cores.forEach((_, i) => {
+      grid.innerHTML += `
+        <div class="core-card" id="core-${i}">
+          <div class="core-label">CORE ${i}</div>
+          <div class="core-bar-wrap"><div class="core-bar" id="cbar-${i}"></div></div>
+          <div class="core-val" id="cval-${i}">0%</div>
+        </div>`;
+    });
+  }
+  cores.forEach((v, i) => {
+    const bar  = document.getElementById(`cbar-${i}`);
+    const val  = document.getElementById(`cval-${i}`);
+    const card = document.getElementById(`core-${i}`);
+    if (!bar) return;
+    const cls = v > 80 ? 'fire' : v > 50 ? 'hot' : '';
+    bar.style.height = v + '%';
+    bar.className = 'core-bar' + (cls ? ' '+cls : '');
+    card.className = 'core-card' + (cls ? ' '+cls : '');
+    val.textContent = Math.round(v) + '%';
+  });
+}
+
+// ===================== MEMORY UPDATE =====================
+function updateMem(mem) {
+  const pct = mem.percent;
+  setGauge('mem-arc', pct);
+  document.getElementById('mem-pct').textContent   = Math.round(pct) + '%';
+  document.getElementById('mem-total').textContent = mem.total_gb + ' GB';
+  document.getElementById('mem-used').textContent  = mem.used_gb  + ' GB';
+  document.getElementById('mem-free').textContent  = mem.available_gb + ' GB';
+  document.getElementById('mem-bar').style.width   = pct + '%';
+}
+
+// ===================== PROCESS TABLE =====================
+function cpuClass(v) {
+  return v > 30 ? 'high' : v > 10 ? 'med' : 'low';
+}
+function statusClass(s) {
+  if (s === 'running') return 'status-running';
+  if (s === 'zombie')  return 'status-zombie';
+  return 'status-sleeping';
+}
+
+function renderProcs(procs) {
+  const tbody = document.getElementById('proc-tbody');
+  const filter = document.getElementById('search-box').value.toLowerCase();
+  const filtered = procs.filter(p =>
+    p.name.toLowerCase().includes(filter) ||
+    String(p.pid).includes(filter)
+  );
+  document.getElementById('proc-showing').textContent = filtered.length;
+  tbody.innerHTML = filtered.slice(0, 25).map(p => {
+    const cc = cpuClass(p.cpu_percent);
+    const sc = statusClass(p.status);
+    return `<tr class="${p.cpu_percent > 30 ? 'highlight' : ''}">
+      <td><span class="pid-tag">${p.pid}</span></td>
+      <td class="proc-name" title="${p.name}">${p.name}</td>
+      <td style="color:var(--dim);font-size:11px">${p.username || '—'}</td>
+      <td><span class="status-badge ${sc}">${p.status}</span></td>
+      <td style="font-family:'Share Tech Mono',monospace;color:var(--dim)">${p.num_threads || 1}</td>
+      <td class="right">
+        <span class="mini-bar"><span class="mini-bar-fill" style="width:${Math.min(p.cpu_percent,100)}%;background:${cc==='high'?'var(--danger)':cc==='med'?'var(--warn)':'var(--accent)'}"></span></span>
+        <span class="cpu-badge ${cc}">${p.cpu_percent.toFixed(1)}%</span>
+      </td>
+      <td class="right" style="font-family:'Share Tech Mono',monospace;color:var(--accent2)">
+        ${p.memory_percent.toFixed(2)}%
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+function filterProcs() {
+  renderProcs(allProcs);
+}
+
+// ===================== SIMULATE DATA =====================
+let simTime = 0;
+let simStressMult = 1;
+
+function simulateData() {
+  const numCores = 2;
+  simTime += 0.05;
+  const stressMod = stressActive ? simStressMult : 1;
+  const base = stressActive ? 60 + Math.random()*30 : 5 + Math.random()*15;
+
+  const perCore = Array.from({length: numCores}, (_, i) =>
+    Math.min(100, base + Math.sin(simTime + i * 1.5) * 15 * stressMod + Math.random()*10)
+  );
+  const total = perCore.reduce((a,b)=>a+b,0) / perCore.length;
+
+  const simProcs = [
+    { pid: 1,   name: 'systemd',    username: 'root',   status: 'sleeping', cpu_percent: 0.1, memory_percent: 0.5, num_threads: 1 },
+    { pid: 234, name: 'python3',    username: 'user',   status: stressActive?'running':'sleeping', cpu_percent: stressActive?45+Math.random()*20:0.2, memory_percent: 1.2, num_threads: stressActive?4:1 },
+    { pid: 567, name: 'bash',       username: 'user',   status: 'sleeping', cpu_percent: 0.0, memory_percent: 0.1, num_threads: 1 },
+    { pid: 890, name: 'sshd',       username: 'root',   status: 'sleeping', cpu_percent: 0.0, memory_percent: 0.2, num_threads: 2 },
+    { pid: 1023,name: 'kworker',    username: 'root',   status: 'sleeping', cpu_percent: Math.random()*2, memory_percent: 0.0, num_threads: 1 },
+    { pid: 1100,name: 'node',       username: 'user',   status: 'sleeping', cpu_percent: Math.random()*5, memory_percent: 2.1, num_threads: 6 },
+    { pid: 1250,name: 'dockerd',    username: 'root',   status: 'sleeping', cpu_percent: 0.5, memory_percent: 0.8, num_threads: 8 },
+    { pid: 1400,name: 'redis-server',username:'redis',  status: 'sleeping', cpu_percent: Math.random()*3, memory_percent: 0.6, num_threads: 3 },
+    { pid: 1550,name: 'nginx',      username: 'www-data',status:'sleeping', cpu_percent: 0.1, memory_percent: 0.3, num_threads: 4 },
+  ];
+  simProcs.sort((a,b)=>b.cpu_percent-a.cpu_percent);
+
+  return {
+    timestamp: Date.now()/1000,
+    cpu: { total, per_core: perCore, num_cores: numCores, load_avg: [total/100*2, total/100*1.8, total/100*1.5] },
+    memory: { total_gb:4, used_gb:1.8+Math.random()*0.2, percent:46+Math.random()*5, available_gb:2.1 },
+    processes: simProcs,
+    total_processes: simProcs.length
+  };
+}
+
+// ===================== FETCH / TICK =====================
+async function fetchMetrics() {
+  try {
+    const res = await fetch(SERVER_URL, { signal: AbortSignal.timeout(1000) });
+    const data = await res.json();
+    if (!connectedToServer) {
+      connectedToServer = true;
+      document.getElementById('conn-status').textContent = 'EN VIVO';
+      document.getElementById('conn-warning').style.display = 'none';
+      termLog('$ Conectado al servidor de métricas ✓', 't-accent');
+    }
+    return data;
+  } catch(e) {
+    if (connectedToServer) {
+      connectedToServer = false;
+      termLog('$ Servidor desconectado — modo simulado', 't-warn');
+    }
+    return null;
+  }
+}
+
+async function tick() {
+  let data = await fetchMetrics();
+  const simulated = !data;
+  if (simulated) data = simulateData();
+
+  updateCPU(data.cpu);
+  updateMem(data.memory);
+  allProcs = data.processes;
+  renderProcs(allProcs);
+  document.getElementById('proc-total').textContent = data.total_processes;
+  document.getElementById('hdr-procs').textContent  = data.total_processes;
+  const d = new Date(data.timestamp * 1000);
+  document.getElementById('hdr-time').textContent = d.toLocaleTimeString('es-CO');
+}
+
+// ===================== STRESS SIMULATION =====================
+function toggleStress() {
+  stressActive = !stressActive;
+  const btn = document.getElementById('stress-btn');
+  if (stressActive) {
+    btn.textContent = '🛑 DETENER';
+    btn.classList.add('active');
+    simStressMult = 3;
+    termLog('$ python3 cpu_stress.py 2 30', 't-danger');
+    termLog('$ [Core 0] PID <b>9001</b> — Iniciando estrés por 30s', 't-warn');
+    termLog('$ [Core 1] PID <b>9002</b> — Iniciando estrés por 30s', 't-warn');
+    termLog('$ <span style="color:#555">Ejecuta en tu terminal para estrés real:</span>');
+    termLog('$&nbsp;&nbsp;<b style="color:var(--accent)">python3 cpu_stress.py 2 30</b>');
+  } else {
+    btn.textContent = '⚡ ESTRÉS CPU';
+    btn.classList.remove('active');
+    simStressMult = 1;
+    termLog('$ Estrés detenido. CPU volviendo a reposo...', 't-accent');
+  }
+}
+
+// ===================== INIT =====================
+async function init() {
+  // Try server first
+  const data = await fetchMetrics();
+  if (!data) {
+    document.getElementById('conn-warning').style.display = 'block';
+    termLog('$ Servidor no encontrado — activando simulación', 't-warn');
+    termLog('$ Para datos reales: <b>python3 monitor_server.py</b>', 't-dim');
+  }
+  await tick();
+  setInterval(tick, REFRESH_MS);
+}
+
+init();
+</script>
+</body>
+</html>
